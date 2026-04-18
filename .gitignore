@@ -1,3 +1,9 @@
 .codex
 bin
 obj
+.vs
+TestResults
+artifacts
+*.user
+*.suo
+*.log

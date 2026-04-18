@@ -1,0 +1,18 @@
+[Unit]
+Description=SwitchCommunicationBridge Pi Host
+After=network-online.target switch-gadget.service
+Wants=network-online.target
+Requires=switch-gadget.service
+
+[Service]
+Type=simple
+User=switchcontroller
+WorkingDirectory=/home/switchcontroller/apps/switchcommunicationbridge/pihost
+Environment=DOTNET_ROOT=/home/switchcontroller/.dotnet
+Environment=PATH=/home/switchcontroller/.dotnet:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/home/switchcontroller/.dotnet/dotnet /home/switchcontroller/apps/switchcommunicationbridge/pihost/SwitchCommunicationBridge.PiHost.dll --listen-host 0.0.0.0 --listen-port 5000 --backend-mode process --backend-process-path /home/switchcontroller/apps/switchcommunicationbridge/pi-backend/pi-backend
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

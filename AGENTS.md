@@ -1,119 +1,167 @@
 # SwitchCommunicationBridge Agent Instructions
 
 ## Project Intent
-- Build a C#/.NET 10 solution that lets a PC connect to a Raspberry Pi over the network and drive Nintendo Switch Pro Controller inputs through the Pi's USB gadget connection to a Nintendo Switch.
-- Treat this as a greenfield project. Do not preserve or adapt the existing Python button-input service on the Raspberry Pi.
-- Optimize for correctness under sustained play, not quick proof-of-concept behavior.
+- Build a reliable PC-to-Raspberry Pi controller bridge for Nintendo Switch Pro Controller input over the network.
+- Optimize for correctness under sustained play, deterministic sequencing, and fail-safe neutralization over convenience or proof-of-concept shortcuts.
+- Treat the Raspberry Pi daemon as the authoritative owner of currently applied controller state.
 
-## Required Solution Shape
-- Create a multi-project .NET 10 solution with:
-- `src/SwitchCommunicationBridge` for the public PC-side client library.
+## Current Repository State
+- The solution is a multi-project `.NET 10` workspace centered around:
+- `src/SwitchCommunicationBridge` for the PC-side client library.
+- `src/SwitchCommunicationBridge.Protocol` for shared controller and protocol models.
 - `src/SwitchCommunicationBridge.PiHost` for the Raspberry Pi daemon/service.
-- `tests/` projects for protocol, state, and integration-focused tests.
-- Keep the implementation in C# on both sides unless a later repo decision explicitly changes that.
+- `src/SwitchCommunicationBridge.ConsoleHarness` for manual client-side testing.
+- `tests/SwitchCommunicationBridge.Tests` for lightweight unit coverage.
+- `tests/SwitchCommunicationBridge.IntegrationTests` for transport/client integration coverage.
+- `deployment/` for service and probe assets.
+- `pi-backend/` for the current local Raspberry Pi backend helper.
+- The repo is no longer purely greenfield. Preserve the original design intent, but do not ignore implemented structure already present in the repository.
+- The current backend helper is written in Go. Treat that as provisional current state, not as a finalized architectural endorsement over C#.
 
 ## Core Design Rules
-- The Pi daemon is the source of truth for currently applied controller state.
-- The PC side sends ordered controller state updates, not fire-and-forget text commands.
+- The Pi daemon is the source of truth for the active controller state.
+- The PC side sends ordered controller state updates. Do not regress to fire-and-forget textual button commands.
 - Support the full Nintendo Switch Pro Controller surface:
 - Face buttons: `A`, `B`, `X`, `Y`.
 - Center/system buttons: `Plus`, `Minus`, `Home`, `Capture`.
 - Shoulder buttons: `L`, `R`, `ZL`, `ZR`.
-- Stick buttons: left stick press, right stick press.
-- Directional pad: up, down, left, right, including simultaneous directional combinations only if the Switch backend supports them correctly.
-- Both analog sticks with independent X/Y values.
-- Multi-inputs must be representable atomically, such as holding a stick while tapping one or more buttons.
-- Never model the main input path as synthetic timed taps or pulse-only button commands.
+- Stick buttons: `LeftStick`, `RightStick`.
+- Directional pad: `Neutral`, `Up`, `UpRight`, `Right`, `DownRight`, `Down`, `DownLeft`, `Left`, `UpLeft`.
+- Both analog sticks with independent `X/Y` values.
+- Multi-inputs must be representable atomically, such as holding a stick while pressing or releasing buttons in the same logical update.
+- Never make the main input path depend on synthetic timers, pulse-only commands, or auto-release behavior.
 
-## Protocol Direction
-- Use a persistent TCP stream for v1 between the PC and the Pi.
-- Define a framed binary or structured message protocol with:
-- Session establishment / hello.
-- Monotonic sequence numbers.
-- Positive acknowledgements from the Pi.
-- Heartbeats / keepalive.
-- Status messages from the Pi to the PC.
-- Explicit error reporting.
-- Prefer full-state or atomic state-delta messages over per-button textual commands.
-- The Pi must reject stale or out-of-order updates and must only apply state in-order.
-- The protocol must support reconnect and state resynchronization without leaving stuck inputs behind.
-
-## Reliability Requirements
-- Input ordering is critical. Design for deterministic sequencing under bursty input.
-- Held inputs must remain held until explicitly released or until the fail-safe reset path triggers.
-- On disconnect, heartbeat timeout, protocol error, daemon shutdown, or backend failure, the Pi must immediately emit a neutral controller state:
-- Release all buttons.
-- Reset D-pad to neutral.
-- Reset both sticks to neutral.
-- Do not rely on the PC to send cleanup after a broken connection.
-- Avoid hidden background timers that synthesize release events for normal button presses.
-- If debouncing, smoothing, or batching is introduced, it must preserve ordering and cannot change semantic intent.
-
-## Public API Direction
-- Expose strongly typed controller abstractions from the PC library.
-- Minimum model types should include:
+## Shared Domain Model
+- The shared protocol/domain project currently defines:
 - `ControllerButton`
+- `DPadDirection`
 - `StickId`
 - `StickPosition`
 - `ControllerState`
-- `ControllerStateChange` or equivalent atomic update object
-- `ConnectionStatus` / `ControllerStatus`
-- Provide API operations equivalent to:
-- Connect / disconnect.
-- Apply a full controller state.
-- Apply an atomic state change.
-- Press and release helpers for buttons.
-- Set left/right stick positions.
-- Subscribe to status and error updates.
-- Default all public types toward explicit state, not implicit timing behavior.
+- `ControllerStateChange`
+- `BackendStatus`
+- `PiControllerStatus`
+- `ConnectionState`
+- `ControllerState` is the central snapshot model. Preserve explicit state semantics.
+- `ControllerStateChange` is an atomic update helper around button press/release plus optional D-pad and stick changes.
+- `StickPosition` values are clamped to `[-1, 1]`.
 
-## Raspberry Pi Integration
-- The Pi daemon is responsible for:
-- Accepting the PC connection.
-- Tracking session health.
-- Maintaining the authoritative controller state.
-- Forwarding that state into the local Switch controller backend.
-- Reporting status such as service readiness, backend health, and whether the gadget appears enumerated and accepted by the Switch.
-- Investigate `omakoto/raspberry-switch-control` carefully before finalizing the backend adapter:
-- Use it to understand gadget setup, expected controller data shape, and device behavior.
-- Do not blindly copy its stream protocol design.
-- Its line-based, pulse-oriented command flow is not the target design for this project.
-- Treat upstream licensing conservatively until reviewed. Use it as a behavior and interoperability reference unless the repo owner later makes a clear licensing decision allowing deeper reuse.
+## Current Protocol Reality
+- Transport is currently a persistent TCP connection using newline-delimited JSON messages serialized by `ProtocolJson`.
+- The current envelope/message set is:
+- `ClientHello`
+- `ServerHello`
+- `StateUpdate`
+- `Ack`
+- `Heartbeat`
+- `Error`
+- `StatusUpdate`
+- `StateUpdateMessage` currently carries a full `ControllerState` snapshot plus a monotonic sequence number.
+- The client increments sequence numbers locally before each state update or heartbeat.
+- The Pi host currently accepts one active client at a time and rejects concurrent sessions.
+- The Pi host currently rejects any unexpected `StateUpdate` sequence instead of buffering or reordering.
+- The current protocol is structured and ordered, but it is not yet a framed binary protocol.
 
-## Backend Adapter Expectations
-- Implement a backend adapter layer so the Pi daemon's transport/protocol code is separated from the controller-emulation backend.
-- The adapter should translate `ControllerState` into the actual backend writes required by the Raspberry Pi.
-- Prefer explicit button-down/button-up semantics and stable analog stick values if the selected backend supports them.
-- If the chosen backend only exposes snapshot-style writes, then maintain an accurate state snapshot and emit the correct full snapshot every time state changes.
+## Reliability Requirements
+- Input ordering is critical. Prefer deterministic behavior over throughput tricks.
+- Held inputs must remain active until explicitly released or until a fail-safe neutralization path triggers.
+- On disconnect, heartbeat timeout, protocol error, daemon shutdown, or backend failure, the Pi must emit a neutral controller state immediately.
+- Neutralization means:
+- release all buttons
+- reset D-pad to neutral
+- reset both sticks to neutral
+- Do not rely on the PC to clean up after a broken session.
+- Avoid hidden background timers that synthesize normal button releases.
+- If batching, smoothing, debouncing, or coalescing is introduced later, it must preserve ordering and semantic intent.
 
-## Testing Requirements
-- Add unit tests for:
-- Every button mapping.
-- Both stick axes and neutral handling.
-- Composite/multi-input updates.
-- Sequence-number ordering, duplicate handling, and stale-message rejection.
-- Fail-safe neutralization on disconnect and timeout.
-- Add integration tests for:
-- Pi daemon startup.
-- Protocol connect / reconnect.
-- Backend adapter behavior from neutral to active and back to neutral.
-- Long-held inputs.
-- Rapid mixed button and analog changes.
-- Add end-to-end validation on the Raspberry Pi once SSH access is functioning:
-- Service starts cleanly.
-- Gadget backend is initialized.
-- Switch enumeration state is observable.
-- Inputs are not missed, delayed excessively, or applied out of order.
-- No stuck inputs remain after forced disconnects.
+## PC Client Expectations
+- `SwitchControllerClient` is the current public client entry point.
+- Current operations include:
+- connect / disconnect
+- apply full controller state
+- apply atomic state change
+- press / release helpers
+- set stick position
+- set D-pad direction
+- reset to neutral
+- send heartbeat
+- subscribe to `Ack`, status, error, and transport fault events
+- `TapAsync` exists today as a helper and the console harness exposes `tap`, but this should remain a convenience layer only. Do not let timing-based helpers define the core protocol or controller model.
+
+## Pi Host / Backend Boundary
+- The Pi host owns:
+- TCP session handling
+- hello / ack / heartbeat / status / error responses
+- sequence validation
+- active-session enforcement
+- authoritative neutralization on disconnect or timeout
+- The backend adapter boundary exists to keep controller emulation separate from transport/session logic.
+- `BackendProcessAdapter` currently launches a local helper process and communicates with it over stdin/stdout using JSON lines.
+- The current backend command contract is:
+- `initialize`
+- `applyState`
+- `resetToNeutral`
+- `shutdown`
+- The backend helper must remain local-only. Do not move network sequencing, hold logic, reconnect handling, or session health into the helper process.
+
+## Raspberry Pi Integration Notes
+- Current deployment targets the Raspberry Pi user/host `switchcontroller@10.0.0.45`.
+- The checked-in systemd unit expects deployment under `/home/switchcontroller/apps/switchcommunicationbridge/`.
+- The service currently depends on `switch-gadget.service`.
+- The checked-in Pi host service starts:
+- `/home/switchcontroller/.dotnet/dotnet /home/switchcontroller/apps/switchcommunicationbridge/pihost/SwitchCommunicationBridge.PiHost.dll`
+- The service currently uses:
+- `--listen-host 0.0.0.0`
+- `--listen-port 5000`
+- `--backend-mode process`
+- `--backend-process-path /home/switchcontroller/apps/switchcommunicationbridge/pi-backend/pi-backend`
+- `PiHostOptions` defaults are currently:
+- host `0.0.0.0`
+- port `5000`
+- backend mode `noop`
+- heartbeat timeout `10` seconds
+- `deployment/probe_switchbridge.py` is a lightweight manual probe for the current JSON-line hello path.
+
+## Backend Status
+- `pi-backend/` is currently a dry-run/process-boundary helper.
+- Its current stated role is to keep a stable local command contract while the real gadget implementation is developed.
+- The next backend step is to replace the dry-run apply path with real gadget initialization and controller writes while keeping session/ordering logic in the Pi host.
+- Investigate `omakoto/raspberry-switch-control` for gadget behavior and controller data shape, but do not adopt its pulse-oriented network protocol design.
+- Treat upstream reuse conservatively until licensing and reuse decisions are explicit.
+
+## Testing And Verification Status
+- Current lightweight unit tests live in `tests/SwitchCommunicationBridge.Tests`.
+- Current integration coverage lives in `tests/SwitchCommunicationBridge.IntegrationTests`.
+- Verified in this environment:
+- `dotnet run --project tests/SwitchCommunicationBridge.Tests/SwitchCommunicationBridge.Tests.csproj` passes.
+- `dotnet build src/SwitchCommunicationBridge/SwitchCommunicationBridge.csproj` succeeds.
+- `dotnet build src/SwitchCommunicationBridge.PiHost/SwitchCommunicationBridge.PiHost.csproj` succeeds.
+- Current known issue:
+- `dotnet build` / `dotnet run` for `tests/SwitchCommunicationBridge.IntegrationTests` does not complete cleanly in this environment even though restore succeeds.
+- `dotnet build SwitchCommunicationBridge.slnx` currently fails as part of that broader baseline issue.
+- Do not assume the repository is fully green before making changes. Verify the specific projects relevant to your work.
+- Required future coverage still includes:
+- every button mapping
+- stick axis and neutral handling
+- composite multi-input updates
+- stale, duplicate, and out-of-order sequence handling
+- fail-safe neutralization on disconnect and timeout
+- Pi daemon startup and reconnect behavior
+- backend transition from neutral to active and back to neutral
+- long-held inputs
+- rapid mixed button and analog changes
+
+## Working Agreements For Agents
+- Preserve the Pi host as the authoritative state machine.
+- Keep transport/session code separated from backend controller-emulation code.
+- Prefer explicit state snapshots or atomic state changes over ad hoc input verbs.
+- If a design choice conflicts with reliability, choose the more deterministic option.
+- Do not assume unfinished helpers or deployment scripts are production-complete.
+- When updating protocol or state behavior, update both shared models and verification coverage together.
+- When touching deployment assumptions, keep the checked-in service/probe assets aligned with the implementation.
+- Call out known baseline failures explicitly in your final response instead of silently assuming they predated your changes.
 
 ## Operational Notes
-- Raspberry Pi target: `switchcontroller@10.0.0.45`.
-- Current environment note: noninteractive SSH auth helper was not functioning during initial planning, so verify working SSH access before depending on remote inspection, deployment, or integration testing.
-- Prefer service-style deployment on the Pi with structured logs and clear health/status output.
-
-## Implementation Priorities
-- First establish the domain model and authoritative state machine.
-- Then implement the transport with ordering, acknowledgements, and heartbeat handling.
-- Then implement the Pi-side backend adapter and fail-safe neutralization.
-- Then add integration tests and Pi deployment validation.
-- If any design choice conflicts with reliability, choose the more deterministic option even if it is less convenient.
+- This workspace currently builds with `.NET SDK 10.0.106` in the local development environment.
+- Noninteractive SSH access had previously been a concern during planning; verify actual connectivity before depending on remote inspection, deployment, or Pi-side validation.
+- Prefer service-style deployment, structured status reporting, and operationally obvious fail-safe behavior.

@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SwitchCommunicationBridge.ConsoleHarness/SwitchCommunicationBridge.ConsoleHarness.csproj" />
+    <Project Path="src/SwitchCommunicationBridge.PiHost/SwitchCommunicationBridge.PiHost.csproj" />
+    <Project Path="src/SwitchCommunicationBridge.Protocol/SwitchCommunicationBridge.Protocol.csproj" />
+    <Project Path="src/SwitchCommunicationBridge/SwitchCommunicationBridge.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SwitchCommunicationBridge.IntegrationTests/SwitchCommunicationBridge.IntegrationTests.csproj" />
+    <Project Path="tests/SwitchCommunicationBridge.Tests/SwitchCommunicationBridge.Tests.csproj" />
+  </Folder>
+</Solution>
